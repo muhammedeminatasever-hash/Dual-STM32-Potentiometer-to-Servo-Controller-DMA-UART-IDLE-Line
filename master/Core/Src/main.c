@@ -2,81 +2,140 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : MASTER (F446RE) - Pot ADC to USART1 Transmitter (DMA Circular)
+  * @brief          : MASTER (STM32F446RE) - Circular ADC1 DMA to USART1 TX
   ******************************************************************************
   */
 /* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
 #include "main.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
 #include <stdio.h>
-#include <string.h>
+#include <stdint.h>
+/* USER CODE END Includes */
 
-/* Private define */
-#define SERVO_MIN_PULSE  500   // 0 Derece  -> 500 us
-#define SERVO_MAX_PULSE  2500  // 180 Derece -> 2500 us
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
 
-/* Private variables */
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+#define SERVO_MIN_PULSE_US  500U
+#define SERVO_MAX_PULSE_US  2500U
+#define ADC_MAX_COUNT       4095U
+#define TX_PERIOD_MS        50U
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
+
 UART_HandleTypeDef huart1;
 
-// DMA'nın ADC verisini arka planda sürekli yazacağı tampon
-volatile uint16_t adc_dma_buffer[1] = {0};
+/* USER CODE BEGIN PV */
+static volatile uint16_t adc_dma_buffer[1] = {0};
+static char uart_buffer[32];
+/* USER CODE END PV */
 
-uint16_t adc_raw = 0;
-uint16_t pwm_pulse_us = 0;
-char uart_buffer[32];
-
-/* Function prototypes */
+/* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_USART1_UART_Init(void);
+/* USER CODE BEGIN PFP */
+static uint16_t ScaleAdcToPulseUs(uint16_t raw);
+/* USER CODE END PFP */
 
-// ADC değerini PWM süresine oranlama
-long map_value(long x, long in_min, long in_max, long out_min, long out_max) {
-    return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+static uint16_t ScaleAdcToPulseUs(uint16_t raw)
+{
+  if (raw > ADC_MAX_COUNT)
+  {
+    raw = ADC_MAX_COUNT;
+  }
+
+  uint32_t span = (uint32_t)(SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US);
+  return (uint16_t)(SERVO_MIN_PULSE_US + (((uint32_t)raw * span) / ADC_MAX_COUNT));
 }
+/* USER CODE END 0 */
 
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
 int main(void)
 {
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
   HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
   SystemClock_Config();
 
-  /* DMA, ADC başlatılmadan önce init edilmelidir */
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_ADC1_Init();
   MX_USART1_UART_Init();
 
   /* USER CODE BEGIN 2 */
-  // ADC okumasını DMA ile Circular modda başlatıyoruz
-  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_dma_buffer, 1);
+  if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, 1U) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* Circular single-word DMA runs silently; disable TC/HT/TE IRQs to avoid ~48.8 kHz IRQ overhead */
+  __HAL_DMA_DISABLE_IT(&hdma_adc1, DMA_IT_TC | DMA_IT_HT | DMA_IT_TE);
+
+  uint32_t last_tx_ms = HAL_GetTick();
   /* USER CODE END 2 */
 
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
   while (1)
   {
-    /* 1. Potansiyometre verisini DMA tamponundan anlık olarak oku */
-    adc_raw = adc_dma_buffer[0];
+    if ((HAL_GetTick() - last_tx_ms) >= TX_PERIOD_MS)
+    {
+      last_tx_ms = HAL_GetTick();
 
-    /* 2. PWM Değerini Hesapla (500 - 2500 us) */
-    pwm_pulse_us = (uint16_t)map_value(adc_raw, 0, 4095, SERVO_MIN_PULSE, SERVO_MAX_PULSE);
+      uint16_t adc_raw = adc_dma_buffer[0];
+      uint16_t pwm_pulse_us = ScaleAdcToPulseUs(adc_raw);
 
-    /* 3. Gönderim Sırasında LD2 LED'i YAK */
-    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+      int len = snprintf(uart_buffer, sizeof(uart_buffer), "%u\n", (unsigned)pwm_pulse_us);
+      if ((len > 0) && ((size_t)len < sizeof(uart_buffer)))
+      {
+        HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_SET);
+        (void)HAL_UART_Transmit(&huart1, (uint8_t *)uart_buffer, (uint16_t)len, 50U);
+        HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+      }
+    }
+    /* USER CODE END WHILE */
 
-    /* 4. USART1 Üzerinden Sadece Sayıyı ve \n Gönder (Örn: "1500\n") */
-    int len = sprintf(uart_buffer, "%u\n", pwm_pulse_us);
-    HAL_UART_Transmit(&huart1, (uint8_t*)uart_buffer, len, 50);
-
-    /* 5. Gönderim Bitince LD2 LED'i SÖNDÜR */
-    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
-
-    /* 6. Periyot Beklemesi */
-    HAL_Delay(50);
+    /* USER CODE BEGIN 3 */
   }
+  /* USER CODE END 3 */
 }
 
+/**
+  * @brief System Clock Configuration (HSI PLL -> 96 MHz SYSCLK, 48 MHz HCLK)
+  * @retval None
+  */
 void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
@@ -95,20 +154,37 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = 2;
   RCC_OscInitStruct.PLL.PLLR = 2;
-  HAL_RCC_OscConfig(&RCC_OscInitStruct);
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
 
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
-                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
+                              | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV2;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
-  HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1);
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
 }
 
+/**
+  * @brief ADC1 Initialization Function (480-cycle sampling for 10 kOhm pot)
+  * @retval None
+  */
 static void MX_ADC1_Init(void)
 {
   ADC_ChannelConfTypeDef sConfig = {0};
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
   hadc1.Instance = ADC1;
   hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV2;
   hadc1.Init.Resolution = ADC_RESOLUTION_12B;
@@ -119,28 +195,55 @@ static void MX_ADC1_Init(void)
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
   hadc1.Init.NbrOfConversion = 1;
-  hadc1.Init.DMAContinuousRequests = ENABLE; // DMA Circular mod için zorunludur
+  hadc1.Init.DMAContinuousRequests = ENABLE;
   hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
-  HAL_ADC_Init(&hadc1);
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
 
   sConfig.Channel = ADC_CHANNEL_0;
   sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_3CYCLES;
-  HAL_ADC_ConfigChannel(&hadc1, &sConfig);
+  sConfig.SamplingTime = ADC_SAMPLETIME_480CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
 }
 
+/**
+  * @brief DMA Controller Initialization (interrupt-free circular memory update)
+  * @retval None
+  */
 static void MX_DMA_Init(void)
 {
-  /* DMA controller clock enable */
+  /* USER CODE BEGIN DMA_Init 0 */
+
+  /* USER CODE END DMA_Init 0 */
+
   __HAL_RCC_DMA2_CLK_ENABLE();
 
-  /* DMA interrupt init (DMA2_Stream0_IRQn) */
-  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
+  /* USER CODE BEGIN DMA_Init 1 */
+
+  /* USER CODE END DMA_Init 1 */
 }
 
+/**
+  * @brief USART1 Initialization Function
+  * @retval None
+  */
 static void MX_USART1_UART_Init(void)
 {
+  /* USER CODE BEGIN USART1_Init 0 */
+
+  /* USER CODE END USART1_Init 0 */
+
+  /* USER CODE BEGIN USART1_Init 1 */
+
+  /* USER CODE END USART1_Init 1 */
   huart1.Instance = USART1;
   huart1.Init.BaudRate = 115200;
   huart1.Init.WordLength = UART_WORDLENGTH_8B;
@@ -149,12 +252,26 @@ static void MX_USART1_UART_Init(void)
   huart1.Init.Mode = UART_MODE_TX_RX;
   huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
   huart1.Init.OverSampling = UART_OVERSAMPLING_16;
-  HAL_UART_Init(&huart1);
+  if (HAL_UART_Init(&huart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART1_Init 2 */
+
+  /* USER CODE END USART1_Init 2 */
 }
 
+/**
+  * @brief GPIO Initialization Function
+  * @retval None
+  */
 static void MX_GPIO_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+
+  /* USER CODE END MX_GPIO_Init_1 */
+
   __HAL_RCC_GPIOH_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
 
@@ -165,10 +282,22 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LD2_GPIO_Port, &GPIO_InitStruct);
+
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+
+  /* USER CODE END MX_GPIO_Init_2 */
 }
 
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
 void Error_Handler(void)
 {
+  /* USER CODE BEGIN Error_Handler_Debug */
   __disable_irq();
-  while (1) {}
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
 }
