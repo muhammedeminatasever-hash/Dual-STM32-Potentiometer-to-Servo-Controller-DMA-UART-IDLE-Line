@@ -14,7 +14,7 @@ Distributed two-MCU servo controller using Circular ADC-to-Memory DMA on `STM32F
 ## v2 Critical Fixes Over Initial Draft
 
 - **Master (`master/`):**
-  - Eliminated the 1.6 MSPS single-word circular DMA interrupt storm by removing `DMA2_Stream0_IRQn` enable in `MX_DMA_Init()` and disabling `DMA_IT_TC | DMA_IT_HT | DMA_IT_TE` after `HAL_ADC_Start_DMA()`.
+  - Eliminated the 1.6 MSPS single-word circular DMA interrupt storm by disabling `DMA_IT_TC | DMA_IT_HT | DMA_IT_TE` and calling `HAL_NVIC_DisableIRQ(DMA2_Stream0_IRQn)` inside `USER CODE BEGIN 2` (survives CubeMX code regeneration).
   - Increased ADC sampling time from `3 cycles` to `ADC_SAMPLETIME_480CYCLES` (`20 µs` at `24 MHz ADCCLK`) for clean settling on a 10 kΩ potentiometer.
   - Replaced `sprintf()` + `HAL_Delay(50)` with bounds-checked `snprintf()`, non-blocking `HAL_GetTick()` 50 ms scheduling, clamped `uint32_t` scaling, and HAL init error checks.
 - **Slave (`slave/`):**
@@ -30,6 +30,6 @@ Distributed two-MCU servo controller using Circular ADC-to-Memory DMA on `STM32F
 ## Verification Status
 
 - **v2 Build Check:** Full compile & link verified for both MCUs with `arm-none-eabi-gcc` (`-Wall -Wextra -Werror`, 0 warnings):
-  - Master (`STM32F446RE`): `text=9876`, `data=92`, `bss=2180`
+  - Master (`STM32F446RE`): `text=9964`, `data=92`, `bss=2180`
   - Slave (`STM32F072RB`): `text=9712`, `data=96`, `bss=2224`
 - **Hardware Test:** Physical dual-Nucleo hardware test pending.
