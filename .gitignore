@@ -1,0 +1,17 @@
+# Build outputs
+Debug/
+Release/
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.o
+*.d
+*.su
+*.cyclo
+
+# IDE & user workspace metadata
+.metadata/
+*.launch
+.settings/com.st.stm32cube.ide.mcu.sfrview.prefs
